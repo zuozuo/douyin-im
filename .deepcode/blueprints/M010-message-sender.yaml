@@ -1,0 +1,213 @@
+# Blueprint: M010 - MessageSender
+# 消息发送器模块 - 单条消息发送
+
+module:
+  id: "M010"
+  name: "MessageSender"
+  description: "单条消息发送器，支持文本、图片、视频消息，集成频率限制"
+  refs:
+    prd: "FEATURE-send-message.md"
+    architecture: "00-架构总览.md#6.1消息收发流程"
+    api: "internal-api.md#2.4消息发送器"
+
+contract:
+  boundary:
+    owns:
+      - "src/core/message_sender.py"
+      - "tests/unit/test_message_sender.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+
+  exports:
+    - name: "SendStatus"
+      type: "enum"
+      methods: []
+
+    - name: "SendResult"
+      type: "dataclass"
+      methods: []
+
+    - name: "MessageSender"
+      type: "class"
+      methods:
+        - name: "send_text"
+          signature: "async def send_text(self, account_id: str, conversation_id: str, content: str) -> SendResult"
+          input:
+            type: "Parameters"
+            schema:
+              account_id: "string, 必填"
+              conversation_id: "string, 必填"
+              content: "string, 必填, 消息内容（≤500字符）"
+          output:
+            type: "SendResult"
+            schema:
+              success: "bool"
+              msg_id: "string or None"
+              error_code: "int or None"
+              error_message: "string or None"
+          behavior:
+            - "获取账号的 Cookie"
+            - "调用 RateLimiter.acquire() 等待许可"
+            - "调用 API 发送消息"
+            - "存储发送记录到历史"
+            - "返回发送结果"
+          errors:
+            - code: "SEND_FAILED"
+              when: "发送失败"
+            - code: "RATE_LIMITED"
+              when: "超过频率限制"
+            - code: "CONTENT_BLOCKED"
+              when: "内容被屏蔽"
+
+        - name: "send_image"
+          signature: "async def send_image(self, account_id: str, conversation_id: str, image_path: str) -> SendResult"
+          input:
+            type: "Parameters"
+            schema:
+              image_path: "string, 必填, 图片文件路径"
+          behavior:
+            - "验证图片文件存在"
+            - "检查图片大小（≤10MB）"
+            - "调用 API 上传并发送"
+          errors:
+            - code: "FILE_NOT_FOUND"
+              when: "文件不存在"
+            - code: "FILE_TOO_LARGE"
+              when: "文件超过限制"
+
+        - name: "send_video"
+          signature: "async def send_video(self, account_id: str, conversation_id: str, video_path: str) -> SendResult"
+          behavior:
+            - "验证视频文件"
+            - "检查大小（≤50MB）"
+            - "上传并发送"
+
+        - name: "retry"
+          signature: "async def retry(self, message_id: str) -> SendResult"
+          input:
+            type: "Parameters"
+            schema:
+              message_id: "string, 必填, 本地消息 ID"
+          behavior:
+            - "获取失败消息的详情"
+            - "重新发送"
+          errors:
+            - code: "MESSAGE_NOT_FOUND"
+              when: "消息记录不存在"
+
+        - name: "get_status"
+          signature: "def get_status(self, message_id: str) -> SendStatus"
+          output:
+            type: "SendStatus"
+            schema:
+              result: "enum, PENDING/SENDING/SENT/FAILED"
+          behavior:
+            - "查询消息发送状态"
+
+  dependencies:
+    - module: "M004"
+      import: "RateLimiter"
+      methods:
+        - "acquire"
+    - module: "M005"
+      import: "DouyinAPIClient"
+      methods:
+        - "send_text_message"
+        - "send_image_message"
+    - module: "M006"
+      import: "MessageHistoryStorage"
+      methods:
+        - "store_message"
+    - module: "M008"
+      import: "AccountManager"
+      methods:
+        - "get_account"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_message_sender.py"
+  categories:
+    - name: "文本消息"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "发送文本成功"
+          given:
+            - "有效的账号和会话"
+            - "消息内容"
+          when: "调用 send_text"
+          then:
+            - "返回 success=True"
+            - "消息被存储到历史"
+          mock:
+            RateLimiter.acquire: "立即返回"
+            DouyinAPIClient.send_text_message: "返回成功"
+
+        - id: "T002"
+          name: "频率限制"
+          given:
+            - "已达到频率限制"
+          when: "调用 send_text"
+          then:
+            - "等待 RateLimiter 许可后发送"
+
+    - name: "图片消息"
+      priority: "P0"
+      cases:
+        - id: "T003"
+          name: "发送图片成功"
+          given:
+            - "有效的图片文件"
+          when: "调用 send_image"
+          then:
+            - "返回 success=True"
+
+        - id: "T004"
+          name: "图片文件过大"
+          given:
+            - "图片超过 10MB"
+          when: "调用 send_image"
+          then:
+            - "返回 FILE_TOO_LARGE 错误"
+
+    - name: "重发机制"
+      priority: "P1"
+      cases:
+        - id: "T005"
+          name: "重发失败消息"
+          given:
+            - "有失败的消息记录"
+          when: "调用 retry"
+          then:
+            - "重新发送消息"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/core/message_sender.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "error_handling"
+          required: true
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+    prompt: |
+      ## 审查范围
+      只审查 MessageSender 模块，重点关注：
+      1. 频率限制集成正确性
+      2. 文件大小验证
+      3. 发送状态管理
+      4. 错误重试机制

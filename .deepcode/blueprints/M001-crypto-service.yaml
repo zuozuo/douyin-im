@@ -1,0 +1,157 @@
+# Blueprint: M001 - CryptoService
+# 加密服务模块 - 提供 AES-256-GCM 加密/解密能力
+
+module:
+  id: "M001"
+  name: "CryptoService"
+  description: "基于 AES-256-GCM 的加密服务，用于 Cookie 等敏感数据的加密存储"
+  refs:
+    prd: "MAIN-PRD.md#技术选型"
+    architecture: "00-架构总览.md#7.2加密方案"
+    adr: "decisions/002-数据存储方案.md"
+
+contract:
+  boundary:
+    owns:
+      - "src/storage/crypto.py"
+      - "tests/unit/test_crypto.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/core/**"
+      - "src/api/**"
+
+  exports:
+    - name: "CryptoService"
+      type: "class"
+      methods:
+        - name: "__init__"
+          signature: "__init__(self, password: str, machine_id: str) -> None"
+          input:
+            type: "Parameters"
+            schema:
+              password: "string, 必填, 用户密码"
+              machine_id: "string, 必填, 机器唯一标识"
+          behavior:
+            - "使用 PBKDF2-HMAC-SHA256 派生 256-bit 密钥"
+            - "迭代次数 100000 次"
+            - "salt 使用 machine_id 编码"
+          errors:
+            - code: "INVALID_PASSWORD"
+              when: "密码为空"
+
+        - name: "encrypt"
+          signature: "encrypt(self, data: bytes) -> bytes"
+          input:
+            type: "bytes"
+            schema:
+              data: "bytes, 必填, 待加密数据"
+          output:
+            type: "bytes"
+            schema:
+              result: "bytes, nonce(12字节) + ciphertext + tag"
+          behavior:
+            - "生成 12 字节随机 nonce"
+            - "使用 AES-256-GCM 加密"
+            - "返回 nonce + 密文"
+          errors:
+            - code: "ENCRYPTION_ERROR"
+              when: "加密过程失败"
+
+        - name: "decrypt"
+          signature: "decrypt(self, data: bytes) -> bytes"
+          input:
+            type: "bytes"
+            schema:
+              data: "bytes, 必填, 加密数据(nonce + ciphertext)"
+          output:
+            type: "bytes"
+            schema:
+              result: "bytes, 解密后的明文"
+          behavior:
+            - "提取前 12 字节作为 nonce"
+            - "使用 AES-256-GCM 解密"
+            - "验证认证标签"
+          errors:
+            - code: "DECRYPTION_ERROR"
+              when: "解密失败或认证标签无效"
+
+  dependencies: []
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_crypto.py"
+  categories:
+    - name: "加密流程"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "正常加密解密"
+          given:
+            - "有效的密码和机器 ID"
+            - "待加密的明文数据"
+          when: "先调用 encrypt 再调用 decrypt"
+          then:
+            - "解密结果与原始明文一致"
+
+        - id: "T002"
+          name: "不同密码无法解密"
+          given:
+            - "使用密码 A 加密的数据"
+          when: "使用密码 B 创建的实例解密"
+          then:
+            - "抛出 DECRYPTION_ERROR"
+
+    - name: "边界条件"
+      priority: "P1"
+      cases:
+        - id: "T003"
+          name: "空数据加密"
+          given:
+            - "空字节数组"
+          when: "调用 encrypt"
+          then:
+            - "返回有效的加密数据"
+
+        - id: "T004"
+          name: "大数据加密"
+          given:
+            - "1MB 的数据"
+          when: "调用 encrypt 和 decrypt"
+          then:
+            - "正确加解密，性能在 1 秒内"
+
+  coverage:
+    lines: 95
+    branches: 90
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/storage/crypto.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "security_review"
+          required: true
+          items:
+            - "密钥派生安全性"
+            - "随机数生成质量"
+            - "内存中密钥处理"
+      do_not_check:
+        - type: "other_modules"
+        - type: "ui_style"
+    pass_criteria:
+      contract_violations: 0
+      security_issues: 0
+    prompt: |
+      ## 审查范围
+      只审查 CryptoService 模块，重点关注：
+      1. PBKDF2 密钥派生是否使用安全参数
+      2. AES-GCM 实现是否正确
+      3. nonce 是否每次随机生成
+      4. 敏感数据是否在使用后清理

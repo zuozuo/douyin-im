@@ -1,0 +1,160 @@
+# Blueprint: M004 - RateLimiter
+# 频率限制器模块 - 控制请求频率避免风控
+
+module:
+  id: "M004"
+  name: "RateLimiter"
+  description: "滑动窗口频率限制器，控制每账号每分钟最多 10 条消息，添加 3-8 秒随机延迟"
+  refs:
+    prd: "MAIN-PRD.md#风险与对策"
+    architecture: "00-架构总览.md#7.3风控规避策略"
+    api: "internal-api.md#2.7频率限制器"
+
+contract:
+  boundary:
+    owns:
+      - "src/core/rate_limiter.py"
+      - "tests/unit/test_rate_limiter.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+      - "src/api/**"
+
+  exports:
+    - name: "RateLimiter"
+      type: "class"
+      methods:
+        - name: "__init__"
+          signature: "__init__(self, max_requests: int = 10, window_seconds: int = 60, min_interval: float = 3.0, max_interval: float = 8.0)"
+          input:
+            type: "Parameters"
+            schema:
+              max_requests: "int, 可选, 窗口内最大请求数，默认 10"
+              window_seconds: "int, 可选, 时间窗口秒数，默认 60"
+              min_interval: "float, 可选, 最小间隔秒数，默认 3.0"
+              max_interval: "float, 可选, 最大间隔秒数，默认 8.0"
+          behavior:
+            - "初始化滑动窗口计数器"
+            - "存储每个账号的请求时间戳"
+
+        - name: "acquire"
+          signature: "async def acquire(self, account_id: str) -> None"
+          input:
+            type: "Parameters"
+            schema:
+              account_id: "string, 必填, 账号 ID"
+          behavior:
+            - "检查当前窗口内请求数"
+            - "如果超限，等待直到有配额"
+            - "添加 3-8 秒随机延迟"
+            - "记录本次请求时间"
+
+        - name: "get_wait_time"
+          signature: "def get_wait_time(self, account_id: str) -> float"
+          input:
+            type: "Parameters"
+            schema:
+              account_id: "string, 必填, 账号 ID"
+          output:
+            type: "float"
+            schema:
+              result: "float, 需要等待的秒数，0 表示可立即发送"
+          behavior:
+            - "计算当前窗口内的请求数"
+            - "返回需要等待的时间"
+
+        - name: "get_remaining_quota"
+          signature: "def get_remaining_quota(self, account_id: str) -> int"
+          output:
+            type: "int"
+            schema:
+              result: "int, 当前窗口内剩余可发送数量"
+          behavior:
+            - "计算当前窗口内已使用的配额"
+            - "返回剩余配额"
+
+        - name: "reset"
+          signature: "def reset(self, account_id: str) -> None"
+          behavior:
+            - "清除账号的请求记录"
+            - "重置计数器"
+
+  dependencies: []
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_rate_limiter.py"
+  categories:
+    - name: "配额控制"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "配额内正常通过"
+          given:
+            - "账号在窗口内发送 5 条消息"
+          when: "请求第 6 条"
+          then:
+            - "立即获得许可"
+            - "get_remaining_quota 返回 4"
+
+        - id: "T002"
+          name: "超配额等待"
+          given:
+            - "账号在窗口内已发送 10 条消息"
+          when: "请求第 11 条"
+          then:
+            - "等待直到窗口滑动"
+
+    - name: "随机延迟"
+      priority: "P0"
+      cases:
+        - id: "T003"
+          name: "延迟在范围内"
+          given:
+            - "min_interval=3, max_interval=8"
+          when: "多次调用 acquire"
+          then:
+            - "每次延迟在 3-8 秒之间"
+            - "延迟值具有随机性"
+
+    - name: "多账号隔离"
+      priority: "P1"
+      cases:
+        - id: "T004"
+          name: "账号配额独立"
+          given:
+            - "账号 A 已用完配额"
+            - "账号 B 未使用"
+          when: "账号 B 请求发送"
+          then:
+            - "账号 B 正常获得许可"
+
+  coverage:
+    lines: 95
+    branches: 90
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/core/rate_limiter.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "thread_safety"
+          required: true
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+    prompt: |
+      ## 审查范围
+      只审查 RateLimiter 模块，重点关注：
+      1. 滑动窗口算法正确性
+      2. 随机延迟分布均匀性
+      3. 多账号数据隔离
+      4. 并发安全性

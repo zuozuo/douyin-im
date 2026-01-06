@@ -1,0 +1,192 @@
+# Blueprint: M005 - DouyinAPIClient
+# 抖音 API 客户端模块 - 封装所有抖音 API 调用
+
+module:
+  id: "M005"
+  name: "DouyinAPIClient"
+  description: "抖音 API 客户端，封装会话列表、消息收发、用户信息等接口调用"
+  refs:
+    prd: "MAIN-PRD.md#技术选型"
+    architecture: "00-架构总览.md#5.1模块结构"
+    api: "internal-api.md"
+
+contract:
+  boundary:
+    owns:
+      - "src/api/client.py"
+      - "src/api/conversation.py"
+      - "src/api/message.py"
+      - "src/api/user.py"
+      - "tests/unit/test_api_client.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+      - "src/core/**"
+
+  exports:
+    - name: "DouyinAPIClient"
+      type: "class"
+      methods:
+        - name: "__init__"
+          signature: "__init__(self, signature_service: SignatureService)"
+          input:
+            type: "Parameters"
+            schema:
+              signature_service: "SignatureService, 必填, 签名服务实例"
+          behavior:
+            - "初始化 HTTP 客户端（aiohttp/httpx）"
+            - "配置连接池"
+            - "设置默认请求头"
+
+        - name: "get_conversations"
+          signature: "async def get_conversations(self, cookies: str, cursor: int = 0, count: int = 20) -> List[Conversation]"
+          input:
+            type: "Parameters"
+            schema:
+              cookies: "string, 必填, Cookie 字符串"
+              cursor: "int, 可选, 分页游标"
+              count: "int, 可选, 每页数量"
+          output:
+            type: "List[Conversation]"
+            schema:
+              result: "list, 会话列表"
+          behavior:
+            - "调用签名服务获取签名"
+            - "请求 /aweme/v1/im/conversation/list/"
+            - "解析响应为 Conversation 列表"
+          errors:
+            - code: "API_ERROR"
+              when: "API 返回错误码"
+            - code: "COOKIE_EXPIRED"
+              when: "Cookie 失效"
+
+        - name: "get_messages"
+          signature: "async def get_messages(self, cookies: str, conversation_id: str, cursor: int = 0, count: int = 50) -> List[Message]"
+          output:
+            type: "List[Message]"
+            schema:
+              result: "list, 消息列表"
+          behavior:
+            - "调用签名服务获取签名"
+            - "请求消息历史 API"
+            - "解析响应为 Message 列表"
+
+        - name: "send_text_message"
+          signature: "async def send_text_message(self, cookies: str, conversation_id: str, content: str) -> SendResult"
+          input:
+            type: "Parameters"
+            schema:
+              cookies: "string, 必填"
+              conversation_id: "string, 必填"
+              content: "string, 必填, 消息内容"
+          output:
+            type: "SendResult"
+            schema:
+              success: "bool"
+              msg_id: "string or None"
+              error_code: "int or None"
+          behavior:
+            - "构建发送请求"
+            - "调用签名服务"
+            - "请求 /aweme/v1/im/message/send/"
+            - "解析发送结果"
+          errors:
+            - code: "SEND_FAILED"
+              when: "发送失败"
+            - code: "RATE_LIMITED"
+              when: "被限流"
+
+        - name: "send_image_message"
+          signature: "async def send_image_message(self, cookies: str, conversation_id: str, image_path: str) -> SendResult"
+          behavior:
+            - "上传图片获取资源 ID"
+            - "发送图片消息"
+
+        - name: "get_user_profile"
+          signature: "async def get_user_profile(self, cookies: str) -> UserProfile"
+          output:
+            type: "UserProfile"
+            schema:
+              user_id: "string"
+              nickname: "string"
+              avatar_url: "string"
+          behavior:
+            - "请求用户信息 API"
+            - "用于验证 Cookie 有效性"
+
+  dependencies:
+    - module: "M003"
+      import: "SignatureService"
+      methods:
+        - "get_signature"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_api_client.py"
+  categories:
+    - name: "会话列表"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "获取会话列表成功"
+          given:
+            - "有效的 Cookie"
+            - "Mock SignatureService"
+          when: "调用 get_conversations"
+          then:
+            - "返回 Conversation 列表"
+            - "包含必需字段"
+          mock:
+            SignatureService.get_signature: "返回有效签名"
+
+    - name: "消息发送"
+      priority: "P0"
+      cases:
+        - id: "T002"
+          name: "发送文本消息成功"
+          given:
+            - "有效的 Cookie 和会话 ID"
+          when: "调用 send_text_message"
+          then:
+            - "返回 success=True"
+            - "返回 msg_id"
+
+        - id: "T003"
+          name: "Cookie 失效处理"
+          given:
+            - "过期的 Cookie"
+          when: "调用任意 API"
+          then:
+            - "抛出 COOKIE_EXPIRED"
+
+  coverage:
+    lines: 85
+    branches: 80
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/api/client.py"
+        - "src/api/conversation.py"
+        - "src/api/message.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "error_handling"
+          required: true
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+    prompt: |
+      ## 审查范围
+      只审查 DouyinAPIClient 模块，重点关注：
+      1. API 请求参数正确性
+      2. 响应解析完整性
+      3. 错误处理和重试逻辑
+      4. Cookie 失效检测

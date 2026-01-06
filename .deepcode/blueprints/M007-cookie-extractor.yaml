@@ -1,0 +1,218 @@
+# Blueprint: M007 - CookieExtractor
+# Cookie 提取器模块 - Playwright 控制浏览器扫码登录提取 Cookie
+
+module:
+  id: "M007"
+  name: "CookieExtractor"
+  description: "通过 Playwright 控制浏览器，用户扫码登录后自动提取 Cookie 凭证"
+  refs:
+    prd: "FEATURE-cookie-extractor.md"
+    architecture: "00-架构总览.md#6.2Cookie提取流程"
+    api: "internal-api.md#2.1Cookie提取器"
+
+contract:
+  boundary:
+    owns:
+      - "src/core/cookie_extractor.py"
+      - "tests/unit/test_cookie_extractor.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+
+  exports:
+    - name: "ExtractorState"
+      type: "enum"
+      methods: []
+
+    - name: "ExtractionResult"
+      type: "dataclass"
+      methods: []
+
+    - name: "CookieExtractor"
+      type: "class"
+      methods:
+        - name: "start"
+          signature: "async def start(self) -> None"
+          behavior:
+            - "启动 Playwright Chromium（非无头模式）"
+            - "禁用 AutomationControlled 标志"
+            - "设置真实 User-Agent"
+            - "导航到 douyin.com"
+            - "等待二维码显示"
+          errors:
+            - code: "BROWSER_LAUNCH_ERROR"
+              when: "浏览器启动失败"
+            - code: "NETWORK_ERROR"
+              when: "网络连接失败"
+
+        - name: "wait_for_login"
+          signature: "async def wait_for_login(self, timeout: int = 120) -> bool"
+          input:
+            type: "Parameters"
+            schema:
+              timeout: "int, 可选, 超时秒数，默认 120"
+          output:
+            type: "bool"
+            schema:
+              result: "bool, 登录成功返回 True"
+          behavior:
+            - "监听用户头像元素出现"
+            - "使用 wait_for_selector('[data-e2e=\"user-info\"]')"
+            - "超时返回 False"
+
+        - name: "extract_cookies"
+          signature: "async def extract_cookies(self) -> Dict[str, str]"
+          output:
+            type: "Dict[str, str]"
+            schema:
+              sessionid: "string, 必需"
+              sessionid_ss: "string, 必需"
+              passport_csrf_token: "string, 必需"
+              ttwid: "string, 必需"
+              msToken: "string, 可选"
+          behavior:
+            - "通过 CDP 获取所有 Cookie"
+            - "筛选关键 Cookie"
+            - "格式化为 dict"
+          errors:
+            - code: "EXTRACTION_ERROR"
+              when: "Cookie 提取失败"
+
+        - name: "validate_cookies"
+          signature: "async def validate_cookies(self, cookies: Dict[str, str]) -> UserInfo"
+          output:
+            type: "UserInfo"
+            schema:
+              user_id: "string"
+              nickname: "string"
+              avatar_url: "string"
+          behavior:
+            - "调用用户信息 API 验证"
+            - "返回用户信息"
+          errors:
+            - code: "VALIDATION_ERROR"
+              when: "Cookie 无效"
+
+        - name: "format_cookie_string"
+          signature: "def format_cookie_string(self, cookies: Dict[str, str]) -> str"
+          output:
+            type: "string"
+            schema:
+              result: "string, 格式: key1=value1; key2=value2"
+          behavior:
+            - "格式化为 Cookie 字符串"
+
+        - name: "close"
+          signature: "async def close(self) -> None"
+          behavior:
+            - "关闭浏览器"
+            - "释放资源"
+
+        - name: "state"
+          signature: "@property def state(self) -> ExtractorState"
+          output:
+            type: "ExtractorState"
+            schema:
+              result: "enum, 当前状态"
+
+        - name: "on_state_change"
+          signature: "def on_state_change(self, callback: Callable[[ExtractorState], None]) -> None"
+          behavior:
+            - "注册状态变化回调"
+
+  dependencies:
+    - module: "M005"
+      import: "DouyinAPIClient"
+      methods:
+        - "get_user_profile"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_cookie_extractor.py"
+  categories:
+    - name: "启动流程"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "正常启动浏览器"
+          given:
+            - "Playwright 已安装"
+          when: "调用 start"
+          then:
+            - "浏览器窗口打开"
+            - "显示抖音登录页"
+            - "状态变为 WAITING_SCAN"
+
+    - name: "Cookie 提取"
+      priority: "P0"
+      cases:
+        - id: "T002"
+          name: "登录后提取 Cookie"
+          given:
+            - "用户已扫码登录"
+          when: "调用 extract_cookies"
+          then:
+            - "返回包含必需字段的 dict"
+            - "sessionid 不为空"
+
+    - name: "超时处理"
+      priority: "P0"
+      cases:
+        - id: "T003"
+          name: "扫码超时"
+          given:
+            - "用户未扫码"
+            - "超时时间 5 秒（测试用）"
+          when: "等待登录"
+          then:
+            - "返回 False"
+            - "状态变为 FAILED"
+
+    - name: "资源清理"
+      priority: "P1"
+      cases:
+        - id: "T004"
+          name: "异常时正确关闭"
+          given:
+            - "提取过程中发生异常"
+          when: "异常抛出"
+          then:
+            - "浏览器被关闭"
+            - "无进程残留"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/core/cookie_extractor.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "resource_management"
+          required: true
+        - type: "security"
+          required: true
+          items:
+            - "Cookie 不打印到日志"
+            - "反检测配置正确"
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+      resource_leaks: 0
+    prompt: |
+      ## 审查范围
+      只审查 CookieExtractor 模块，重点关注：
+      1. 浏览器反检测配置
+      2. 状态机流转正确性
+      3. 超时和异常处理
+      4. 资源释放完整性
+      5. Cookie 敏感信息处理

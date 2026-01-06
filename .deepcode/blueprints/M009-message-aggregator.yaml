@@ -1,0 +1,183 @@
+# Blueprint: M009 - MessageAggregator
+# 消息聚合器模块 - 多账号会话和消息聚合
+
+module:
+  id: "M009"
+  name: "MessageAggregator"
+  description: "聚合多个账号的会话和消息，支持轮询获取新消息和会话更新通知"
+  refs:
+    prd: "FEATURE-conversation-list.md"
+    architecture: "00-架构总览.md#6.1消息收发流程"
+    api: "internal-api.md#2.3消息聚合器"
+
+contract:
+  boundary:
+    owns:
+      - "src/core/message_aggregator.py"
+      - "tests/unit/test_message_aggregator.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+
+  exports:
+    - name: "MessageType"
+      type: "enum"
+      methods: []
+
+    - name: "Message"
+      type: "dataclass"
+      methods: []
+
+    - name: "Conversation"
+      type: "dataclass"
+      methods: []
+
+    - name: "MessageAggregator"
+      type: "class"
+      methods:
+        - name: "fetch_conversations"
+          signature: "async def fetch_conversations(self, account_id: Optional[str] = None, cursor: int = 0, count: int = 20) -> List[Conversation]"
+          input:
+            type: "Parameters"
+            schema:
+              account_id: "string, 可选, 指定账号；为空则获取所有账号"
+              cursor: "int, 可选, 分页游标"
+              count: "int, 可选, 每页数量"
+          output:
+            type: "List[Conversation]"
+            schema:
+              result: "list, 会话列表（按更新时间排序）"
+          behavior:
+            - "如果指定账号，获取该账号的会话"
+            - "如果未指定，并发获取所有账号的会话"
+            - "按更新时间排序后返回"
+
+        - name: "fetch_messages"
+          signature: "async def fetch_messages(self, conversation_id: str, account_id: str, cursor: int = 0, count: int = 50) -> List[Message]"
+          output:
+            type: "List[Message]"
+            schema:
+              result: "list, 消息列表"
+          behavior:
+            - "获取指定会话的消息"
+            - "同时存储到本地历史"
+
+        - name: "start_polling"
+          signature: "async def start_polling(self, interval_seconds: int = 60) -> None"
+          input:
+            type: "Parameters"
+            schema:
+              interval_seconds: "int, 可选, 轮询间隔，默认 60 秒"
+          behavior:
+            - "启动定时轮询任务"
+            - "检测新消息"
+            - "触发回调通知"
+
+        - name: "stop_polling"
+          signature: "async def stop_polling(self) -> None"
+          behavior:
+            - "停止轮询"
+
+        - name: "on_new_message"
+          signature: "def on_new_message(self, callback: Callable[[Conversation, Message], None]) -> None"
+          behavior:
+            - "注册新消息回调"
+
+        - name: "on_conversation_update"
+          signature: "def on_conversation_update(self, callback: Callable[[Conversation], None]) -> None"
+          behavior:
+            - "注册会话更新回调"
+
+  dependencies:
+    - module: "M005"
+      import: "DouyinAPIClient"
+      methods:
+        - "get_conversations"
+        - "get_messages"
+    - module: "M006"
+      import: "MessageHistoryStorage"
+      methods:
+        - "store_messages_batch"
+    - module: "M008"
+      import: "AccountManager"
+      methods:
+        - "get_all_accounts"
+        - "get_account"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_message_aggregator.py"
+  categories:
+    - name: "会话获取"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "获取单账号会话"
+          given:
+            - "指定账号 ID"
+          when: "调用 fetch_conversations(account_id)"
+          then:
+            - "返回该账号的会话列表"
+
+        - id: "T002"
+          name: "聚合多账号会话"
+          given:
+            - "3 个账号"
+          when: "调用 fetch_conversations()"
+          then:
+            - "返回所有账号的会话"
+            - "按更新时间排序"
+
+    - name: "消息轮询"
+      priority: "P0"
+      cases:
+        - id: "T003"
+          name: "检测新消息"
+          given:
+            - "轮询已启动"
+            - "有新消息"
+          when: "轮询触发"
+          then:
+            - "on_new_message 回调被调用"
+
+    - name: "并发获取"
+      priority: "P1"
+      cases:
+        - id: "T004"
+          name: "多账号并发获取"
+          given:
+            - "5 个账号"
+          when: "调用 fetch_conversations()"
+          then:
+            - "并发请求所有账号"
+            - "总时间接近单次请求时间"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/core/message_aggregator.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "concurrency"
+          required: true
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+    prompt: |
+      ## 审查范围
+      只审查 MessageAggregator 模块，重点关注：
+      1. 多账号并发获取的正确性
+      2. 消息去重逻辑
+      3. 轮询任务管理
+      4. 回调机制的线程安全性

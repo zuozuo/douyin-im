@@ -1,0 +1,258 @@
+# Blueprint: M012 - AutoReplyService
+# 自动回复服务模块 - 规则匹配和自动回复
+
+module:
+  id: "M012"
+  name: "AutoReplyService"
+  description: "自动回复服务，支持精确匹配、模糊匹配、正则表达式三种规则，以及冷却时间和优先级控制"
+  refs:
+    prd: "FEATURE-auto-reply.md"
+    architecture: "00-架构总览.md#3.3组件图"
+    api: "internal-api.md#2.6自动回复服务"
+
+contract:
+  boundary:
+    owns:
+      - "src/core/auto_reply.py"
+      - "tests/unit/test_auto_reply.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+
+  exports:
+    - name: "MatchType"
+      type: "enum"
+      methods: []
+
+    - name: "AutoReplyRule"
+      type: "dataclass"
+      methods: []
+
+    - name: "TriggerLog"
+      type: "dataclass"
+      methods: []
+
+    - name: "AutoReplyService"
+      type: "class"
+      methods:
+        - name: "create_rule"
+          signature: "async def create_rule(self, rule: AutoReplyRule) -> str"
+          input:
+            type: "AutoReplyRule"
+            schema:
+              name: "string, 必填, 规则名称"
+              enabled: "bool, 必填"
+              priority: "int, 必填, 数字越小优先级越高"
+              match_type: "MatchType, 必填, exact/contains/regex"
+              keywords: "list[str], 必填, 关键词列表"
+              replies: "list[str], 必填, 回复内容列表（随机选择一条）"
+              cooldown_minutes: "int, 必填, 冷却时间（分钟）"
+              accounts: "list[str], 可选, 限定账号（空=全部）"
+          output:
+            type: "string"
+            schema:
+              result: "string, 规则 ID"
+          behavior:
+            - "验证规则格式"
+            - "如果是正则，验证正则语法"
+            - "保存规则"
+
+        - name: "update_rule"
+          signature: "async def update_rule(self, rule_id: str, rule: AutoReplyRule) -> None"
+          behavior:
+            - "更新规则"
+          errors:
+            - code: "RULE_NOT_FOUND"
+              when: "规则不存在"
+
+        - name: "delete_rule"
+          signature: "async def delete_rule(self, rule_id: str) -> None"
+          behavior:
+            - "删除规则"
+
+        - name: "get_rules"
+          signature: "async def get_rules(self) -> List[AutoReplyRule]"
+          output:
+            type: "List[AutoReplyRule]"
+            schema:
+              result: "list, 按优先级排序的规则列表"
+
+        - name: "enable_rule"
+          signature: "async def enable_rule(self, rule_id: str, enabled: bool) -> None"
+          behavior:
+            - "启用/禁用规则"
+
+        - name: "reorder_rules"
+          signature: "async def reorder_rules(self, rule_ids: List[str]) -> None"
+          behavior:
+            - "按传入顺序重新设置优先级"
+
+        - name: "process_message"
+          signature: "async def process_message(self, account_id: str, user_id: str, user_nickname: str, message: str) -> Optional[str]"
+          input:
+            type: "Parameters"
+            schema:
+              account_id: "string, 必填, 接收账号"
+              user_id: "string, 必填, 发送者 ID"
+              user_nickname: "string, 必填, 发送者昵称"
+              message: "string, 必填, 消息内容"
+          output:
+            type: "Optional[str]"
+            schema:
+              result: "string or None, 匹配则返回回复内容"
+          behavior:
+            - "检查全局开关"
+            - "按优先级遍历启用的规则"
+            - "检查账号限制"
+            - "执行匹配（精确/模糊/正则）"
+            - "检查冷却时间"
+            - "随机选择回复"
+            - "记录触发日志"
+            - "返回回复内容"
+
+        - name: "get_trigger_logs"
+          signature: "async def get_trigger_logs(self, rule_id: Optional[str] = None, page: int = 1, page_size: int = 50) -> List[TriggerLog]"
+          output:
+            type: "List[TriggerLog]"
+            schema:
+              result: "list, 触发日志列表"
+          behavior:
+            - "查询触发日志"
+            - "支持按规则筛选"
+
+        - name: "get_statistics"
+          signature: "async def get_statistics(self) -> dict"
+          output:
+            type: "dict"
+            schema:
+              total_triggers: "int, 总触发次数"
+              today_triggers: "int, 今日触发"
+              top_rules: "list, 触发最多的规则"
+          behavior:
+            - "统计触发数据"
+
+        - name: "set_global_enabled"
+          signature: "async def set_global_enabled(self, enabled: bool) -> None"
+          behavior:
+            - "设置全局开关"
+
+        - name: "is_global_enabled"
+          signature: "async def is_global_enabled(self) -> bool"
+          behavior:
+            - "获取全局开关状态"
+
+  dependencies:
+    - module: "M002"
+      import: "Database"
+      methods:
+        - "execute"
+        - "fetch_all"
+    - module: "M010"
+      import: "MessageSender"
+      methods:
+        - "send_text"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_auto_reply.py"
+  categories:
+    - name: "规则管理"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "创建规则"
+          given:
+            - "有效的规则配置"
+          when: "调用 create_rule"
+          then:
+            - "返回规则 ID"
+            - "规则可通过 get_rules 查询"
+
+    - name: "匹配逻辑"
+      priority: "P0"
+      cases:
+        - id: "T002"
+          name: "精确匹配"
+          given:
+            - "规则关键词 ['你好']"
+            - "match_type = exact"
+          when: "消息 = '你好'"
+          then:
+            - "匹配成功，返回回复"
+
+        - id: "T003"
+          name: "模糊匹配"
+          given:
+            - "规则关键词 ['价格']"
+            - "match_type = contains"
+          when: "消息 = '请问价格多少'"
+          then:
+            - "匹配成功"
+
+        - id: "T004"
+          name: "正则匹配"
+          given:
+            - "规则关键词 ['\\\\d+元']"
+            - "match_type = regex"
+          when: "消息 = '100元'"
+          then:
+            - "匹配成功"
+
+    - name: "冷却控制"
+      priority: "P0"
+      cases:
+        - id: "T005"
+          name: "冷却时间内不重复回复"
+          given:
+            - "规则 cooldown_minutes = 5"
+            - "同一用户刚触发过"
+          when: "1 分钟后再次匹配"
+          then:
+            - "返回 None（跳过）"
+
+    - name: "优先级"
+      priority: "P1"
+      cases:
+        - id: "T006"
+          name: "优先级高的规则先匹配"
+          given:
+            - "规则 A priority=1, 关键词='你好'"
+            - "规则 B priority=2, 关键词='你好'"
+          when: "消息 = '你好'"
+          then:
+            - "使用规则 A 的回复"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/core/auto_reply.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "regex_safety"
+          required: true
+          items:
+            - "正则表达式 ReDoS 防护"
+            - "超时处理"
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+      security_issues: 0
+    prompt: |
+      ## 审查范围
+      只审查 AutoReplyService 模块，重点关注：
+      1. 三种匹配类型的正确性
+      2. 冷却时间计算
+      3. 优先级排序
+      4. 正则表达式安全性（ReDoS 防护）
+      5. 随机回复选择

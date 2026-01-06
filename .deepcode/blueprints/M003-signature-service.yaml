@@ -1,0 +1,167 @@
+# Blueprint: M003 - SignatureService
+# 签名服务模块 - RPC 调用浏览器执行抖音签名
+
+module:
+  id: "M003"
+  name: "SignatureService"
+  description: "通过 Playwright 控制浏览器，RPC 调用页面中的签名函数获取 X-Bogus 等签名参数"
+  refs:
+    prd: "MAIN-PRD.md#技术选型"
+    architecture: "00-架构总览.md#4.3关键技术决策"
+    adr: "decisions/001-签名方案选型.md"
+    api: "internal-api.md#2.9签名服务"
+
+contract:
+  boundary:
+    owns:
+      - "src/api/signature.py"
+      - "tests/unit/test_signature.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+      - "src/core/**"
+
+  exports:
+    - name: "SignatureService"
+      type: "class"
+      methods:
+        - name: "init"
+          signature: "async def init(self) -> None"
+          behavior:
+            - "启动 Playwright Chromium 浏览器（headless）"
+            - "导航到抖音首页加载签名函数"
+            - "等待签名函数就绪"
+          errors:
+            - code: "BROWSER_LAUNCH_ERROR"
+              when: "浏览器启动失败"
+            - code: "SIGNATURE_LOAD_ERROR"
+              when: "签名函数加载失败"
+
+        - name: "get_signature"
+          signature: "async def get_signature(self, url: str, params: dict, user_agent: str) -> dict"
+          input:
+            type: "Parameters"
+            schema:
+              url: "string, 必填, 请求 URL"
+              params: "dict, 必填, 请求参数"
+              user_agent: "string, 必填, User-Agent"
+          output:
+            type: "dict"
+            schema:
+              X-Bogus: "string, 签名参数"
+              a_bogus: "string, 备用签名参数"
+              msToken: "string, 可选, token"
+          behavior:
+            - "调用浏览器中的签名函数"
+            - "传入 URL 和参数"
+            - "返回签名结果"
+          errors:
+            - code: "SIGNATURE_FAILED"
+              when: "签名执行失败"
+            - code: "SIGNATURE_TIMEOUT"
+              when: "签名超时（>5秒）"
+
+        - name: "refresh"
+          signature: "async def refresh(self) -> None"
+          behavior:
+            - "刷新浏览器页面"
+            - "重新加载签名环境"
+            - "用于 Cookie 更新后"
+
+        - name: "close"
+          signature: "async def close(self) -> None"
+          behavior:
+            - "关闭浏览器"
+            - "释放资源"
+
+        - name: "is_ready"
+          signature: "@property def is_ready(self) -> bool"
+          output:
+            type: "bool"
+            schema:
+              result: "bool, 签名服务是否就绪"
+          behavior:
+            - "检查浏览器和签名函数状态"
+
+  dependencies: []
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_signature.py"
+  categories:
+    - name: "初始化"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "正常初始化签名服务"
+          given:
+            - "网络可用"
+            - "Playwright 已安装"
+          when: "调用 init"
+          then:
+            - "is_ready 返回 True"
+            - "浏览器进程启动"
+
+    - name: "签名生成"
+      priority: "P0"
+      cases:
+        - id: "T002"
+          name: "获取有效签名"
+          given:
+            - "签名服务已初始化"
+            - "有效的 URL 和参数"
+          when: "调用 get_signature"
+          then:
+            - "返回包含 X-Bogus 的 dict"
+            - "签名格式正确"
+
+        - id: "T003"
+          name: "签名超时处理"
+          given:
+            - "签名服务已初始化"
+          when: "签名执行超过 5 秒"
+          then:
+            - "抛出 SIGNATURE_TIMEOUT"
+
+    - name: "资源管理"
+      priority: "P1"
+      cases:
+        - id: "T004"
+          name: "正确关闭资源"
+          given:
+            - "签名服务已初始化"
+          when: "调用 close"
+          then:
+            - "浏览器进程终止"
+            - "无内存泄漏"
+
+  coverage:
+    lines: 85
+    branches: 80
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/api/signature.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "resource_management"
+          required: true
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+      resource_leaks: 0
+    prompt: |
+      ## 审查范围
+      只审查 SignatureService 模块，重点关注：
+      1. 浏览器生命周期管理
+      2. 签名函数调用的正确性
+      3. 超时和错误处理
+      4. 资源释放是否完整

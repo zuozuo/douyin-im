@@ -1,0 +1,233 @@
+# Blueprint: M008 - AccountManager
+# 账号管理器模块 - 多账号 CRUD 和 Cookie 有效性检测
+
+module:
+  id: "M008"
+  name: "AccountManager"
+  description: "多账号管理，包括添加、删除、切换账号，以及 Cookie 加密存储和自动有效性检测"
+  refs:
+    prd: "FEATURE-account-manager.md"
+    architecture: "00-架构总览.md#3.3组件图"
+    api: "internal-api.md#2.2账号管理器"
+
+contract:
+  boundary:
+    owns:
+      - "src/core/account_manager.py"
+      - "tests/unit/test_account_manager.py"
+    forbidden:
+      - "src/ui/**"
+
+  exports:
+    - name: "AccountStatus"
+      type: "enum"
+      methods: []
+
+    - name: "Account"
+      type: "dataclass"
+      methods: []
+
+    - name: "AccountManager"
+      type: "class"
+      methods:
+        - name: "add_account"
+          signature: "async def add_account(self, cookies: Dict[str, str], user_info: Optional[UserInfo] = None) -> Account"
+          input:
+            type: "Parameters"
+            schema:
+              cookies: "Dict[str, str], 必填, Cookie 键值对"
+              user_info: "UserInfo, 可选, 已验证的用户信息"
+          output:
+            type: "Account"
+            schema:
+              id: "string, UUID"
+              user_id: "string"
+              nickname: "string"
+              status: "AccountStatus"
+          behavior:
+            - "如果没有 user_info，调用 API 验证并获取"
+            - "检查账号是否已存在（按 user_id）"
+            - "加密 Cookie 后存储"
+            - "返回账号对象"
+          errors:
+            - code: "ACCOUNT_EXISTS"
+              when: "账号已存在"
+            - code: "INVALID_COOKIE"
+              when: "Cookie 无效"
+
+        - name: "remove_account"
+          signature: "async def remove_account(self, account_id: str, keep_history: bool = True) -> None"
+          input:
+            type: "Parameters"
+            schema:
+              account_id: "string, 必填"
+              keep_history: "bool, 可选, 是否保留聊天记录"
+          behavior:
+            - "删除账号记录"
+            - "如果 keep_history=False，删除相关消息"
+          errors:
+            - code: "ACCOUNT_NOT_FOUND"
+              when: "账号不存在"
+
+        - name: "get_all_accounts"
+          signature: "async def get_all_accounts(self) -> List[Account]"
+          output:
+            type: "List[Account]"
+            schema:
+              result: "list, 所有账号（按添加时间排序）"
+          behavior:
+            - "查询所有账号"
+            - "解密 Cookie"
+
+        - name: "get_account"
+          signature: "async def get_account(self, account_id: str) -> Optional[Account]"
+          behavior:
+            - "获取单个账号"
+
+        - name: "get_current_account"
+          signature: "async def get_current_account(self) -> Optional[Account]"
+          behavior:
+            - "获取当前选中的账号"
+
+        - name: "switch_account"
+          signature: "async def switch_account(self, account_id: str) -> None"
+          behavior:
+            - "切换当前账号"
+            - "触发账号切换事件"
+          errors:
+            - code: "ACCOUNT_NOT_FOUND"
+              when: "账号不存在"
+
+        - name: "validate_cookie"
+          signature: "async def validate_cookie(self, account_id: str) -> bool"
+          output:
+            type: "bool"
+            schema:
+              result: "bool, Cookie 是否有效"
+          behavior:
+            - "调用 API 验证 Cookie"
+            - "更新账号状态"
+
+        - name: "refresh_cookie"
+          signature: "async def refresh_cookie(self, account_id: str, new_cookies: Dict[str, str]) -> None"
+          behavior:
+            - "更新账号的 Cookie"
+            - "重新验证"
+            - "更新状态为 ACTIVE"
+
+        - name: "start_auto_check"
+          signature: "async def start_auto_check(self, interval_minutes: int = 30) -> None"
+          behavior:
+            - "启动定时检测任务"
+            - "每 30 分钟检测所有账号"
+
+        - name: "stop_auto_check"
+          signature: "async def stop_auto_check(self) -> None"
+          behavior:
+            - "停止定时检测"
+
+        - name: "on_account_expired"
+          signature: "def on_account_expired(self, callback: Callable[[Account], None]) -> None"
+          behavior:
+            - "注册账号过期回调"
+
+  dependencies:
+    - module: "M001"
+      import: "CryptoService"
+      methods:
+        - "encrypt"
+        - "decrypt"
+    - module: "M002"
+      import: "Database"
+      methods:
+        - "execute"
+        - "fetch_all"
+        - "fetch_one"
+    - module: "M005"
+      import: "DouyinAPIClient"
+      methods:
+        - "get_user_profile"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_account_manager.py"
+  categories:
+    - name: "账号添加"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "添加有效账号"
+          given:
+            - "有效的 Cookie"
+          when: "调用 add_account"
+          then:
+            - "返回 Account 对象"
+            - "状态为 ACTIVE"
+          mock:
+            DouyinAPIClient.get_user_profile: "返回用户信息"
+
+        - id: "T002"
+          name: "添加重复账号"
+          given:
+            - "账号已存在"
+          when: "调用 add_account"
+          then:
+            - "抛出 ACCOUNT_EXISTS"
+
+    - name: "Cookie 检测"
+      priority: "P0"
+      cases:
+        - id: "T003"
+          name: "检测 Cookie 失效"
+          given:
+            - "Cookie 已过期"
+          when: "调用 validate_cookie"
+          then:
+            - "返回 False"
+            - "账号状态变为 EXPIRED"
+
+    - name: "自动检测"
+      priority: "P1"
+      cases:
+        - id: "T004"
+          name: "定时检测触发"
+          given:
+            - "启动自动检测"
+            - "间隔设为 1 秒（测试用）"
+          when: "等待 2 秒"
+          then:
+            - "validate_cookie 被调用"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/core/account_manager.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "security"
+          required: true
+          items:
+            - "Cookie 加密存储"
+            - "内存中敏感数据处理"
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+      security_issues: 0
+    prompt: |
+      ## 审查范围
+      只审查 AccountManager 模块，重点关注：
+      1. Cookie 加密/解密正确性
+      2. 账号去重逻辑
+      3. 自动检测任务管理
+      4. 事件回调机制

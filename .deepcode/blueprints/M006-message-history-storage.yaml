@@ -1,0 +1,203 @@
+# Blueprint: M006 - MessageHistoryStorage
+# 消息历史存储模块 - 本地消息存储、搜索和导出
+
+module:
+  id: "M006"
+  name: "MessageHistoryStorage"
+  description: "消息历史本地存储，支持 SQLite FTS5 全文搜索和多格式导出"
+  refs:
+    prd: "FEATURE-message-history.md"
+    architecture: "00-架构总览.md#5.1模块结构"
+    api: "internal-api.md#2.8消息历史存储"
+
+contract:
+  boundary:
+    owns:
+      - "src/storage/message_history.py"
+      - "tests/unit/test_message_history.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/core/**"
+      - "src/api/**"
+
+  exports:
+    - name: "MessageHistoryStorage"
+      type: "class"
+      methods:
+        - name: "__init__"
+          signature: "__init__(self, database: Database)"
+          behavior:
+            - "初始化存储服务"
+            - "确保 FTS5 索引存在"
+
+        - name: "store_message"
+          signature: "async def store_message(self, message: Message) -> None"
+          input:
+            type: "Message"
+            schema:
+              msg_id: "string, 必填, 消息 ID"
+              conversation_id: "string, 必填"
+              content: "string, 必填"
+              msg_type: "MessageType, 必填"
+              create_time: "datetime, 必填"
+          behavior:
+            - "检查消息是否已存在（去重）"
+            - "插入消息记录"
+            - "更新 FTS5 索引"
+
+        - name: "store_messages_batch"
+          signature: "async def store_messages_batch(self, messages: List[Message]) -> None"
+          behavior:
+            - "批量插入消息"
+            - "使用事务保证原子性"
+
+        - name: "get_conversation_history"
+          signature: "async def get_conversation_history(self, conversation_id: str, page: int = 1, page_size: int = 50) -> List[StoredMessage]"
+          output:
+            type: "List[StoredMessage]"
+            schema:
+              result: "list, 消息列表（按时间倒序）"
+          behavior:
+            - "查询指定会话的消息"
+            - "分页返回"
+
+        - name: "search_messages"
+          signature: "async def search_messages(self, keyword: str, account_id: Optional[str] = None, start_time: Optional[datetime] = None, end_time: Optional[datetime] = None, page: int = 1, page_size: int = 50) -> SearchResult"
+          input:
+            type: "Parameters"
+            schema:
+              keyword: "string, 必填, 搜索关键词"
+              account_id: "string, 可选, 限定账号"
+              start_time: "datetime, 可选, 开始时间"
+              end_time: "datetime, 可选, 结束时间"
+          output:
+            type: "SearchResult"
+            schema:
+              messages: "list, 匹配的消息"
+              total_count: "int, 总数"
+          behavior:
+            - "使用 FTS5 全文搜索"
+            - "支持多条件过滤"
+            - "高亮匹配词"
+
+        - name: "export_messages"
+          signature: "async def export_messages(self, format: ExportFormat, output_path: str, account_id: Optional[str] = None) -> None"
+          input:
+            type: "Parameters"
+            schema:
+              format: "ExportFormat, 必填, 导出格式(CSV/JSON/TXT)"
+              output_path: "string, 必填, 输出路径"
+          behavior:
+            - "按格式导出消息"
+            - "CSV: 表格格式"
+            - "JSON: 结构化数据"
+            - "TXT: 聊天记录格式"
+
+        - name: "cleanup_messages"
+          signature: "async def cleanup_messages(self, before_date: Optional[datetime] = None) -> int"
+          output:
+            type: "int"
+            schema:
+              result: "int, 删除的消息数量"
+          behavior:
+            - "删除指定日期前的消息"
+            - "同步更新 FTS5 索引"
+
+        - name: "get_statistics"
+          signature: "async def get_statistics(self) -> StorageStatistics"
+          output:
+            type: "StorageStatistics"
+            schema:
+              total_messages: "int"
+              database_size_bytes: "int"
+              accounts_count: "int"
+          behavior:
+            - "统计存储信息"
+
+  dependencies:
+    - module: "M002"
+      import: "Database"
+      methods:
+        - "execute"
+        - "fetch_all"
+        - "fetch_one"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_message_history.py"
+  categories:
+    - name: "消息存储"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "存储单条消息"
+          given:
+            - "有效的消息对象"
+          when: "调用 store_message"
+          then:
+            - "消息被存储"
+            - "可通过 get_conversation_history 查询"
+
+        - id: "T002"
+          name: "消息去重"
+          given:
+            - "相同 msg_id 的消息"
+          when: "重复调用 store_message"
+          then:
+            - "只存储一条"
+
+    - name: "全文搜索"
+      priority: "P0"
+      cases:
+        - id: "T003"
+          name: "关键词搜索"
+          given:
+            - "包含关键词的消息"
+          when: "调用 search_messages"
+          then:
+            - "返回匹配的消息"
+            - "支持中文分词"
+
+    - name: "导出功能"
+      priority: "P1"
+      cases:
+        - id: "T004"
+          name: "CSV 导出"
+          given:
+            - "已存储的消息"
+          when: "调用 export_messages(CSV)"
+          then:
+            - "生成有效的 CSV 文件"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/storage/message_history.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "performance"
+          required: true
+          items:
+            - "大数据量查询性能"
+            - "FTS5 索引效率"
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+    prompt: |
+      ## 审查范围
+      只审查 MessageHistoryStorage 模块，重点关注：
+      1. FTS5 索引配置正确性
+      2. 分页查询性能
+      3. 导出格式正确性
+      4. 数据清理的完整性

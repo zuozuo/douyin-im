@@ -1,0 +1,159 @@
+# Blueprint: M002 - Database
+# 数据库管理模块 - SQLite 数据库连接和迁移管理
+
+module:
+  id: "M002"
+  name: "Database"
+  description: "SQLite 数据库管理，包括连接池、迁移和基础 CRUD 操作"
+  refs:
+    prd: "MAIN-PRD.md#技术选型"
+    architecture: "00-架构总览.md#5.1模块结构"
+    adr: "decisions/002-数据存储方案.md"
+
+contract:
+  boundary:
+    owns:
+      - "src/storage/database.py"
+      - "src/storage/models.py"
+      - "src/storage/migrations/"
+      - "tests/unit/test_database.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/core/**"
+      - "src/api/**"
+
+  exports:
+    - name: "Database"
+      type: "class"
+      methods:
+        - name: "init"
+          signature: "async def init(self, db_path: str) -> None"
+          input:
+            type: "Parameters"
+            schema:
+              db_path: "string, 必填, 数据库文件路径"
+          behavior:
+            - "创建数据库连接"
+            - "执行迁移脚本"
+            - "创建必要的表和索引"
+          errors:
+            - code: "DATABASE_ERROR"
+              when: "数据库初始化失败"
+
+        - name: "execute"
+          signature: "async def execute(self, sql: str, params: tuple = ()) -> None"
+          input:
+            type: "Parameters"
+            schema:
+              sql: "string, 必填, SQL 语句"
+              params: "tuple, 可选, 参数元组"
+          behavior:
+            - "执行 SQL 语句"
+            - "自动处理事务"
+
+        - name: "fetch_one"
+          signature: "async def fetch_one(self, sql: str, params: tuple = ()) -> Optional[dict]"
+          output:
+            type: "Optional[dict]"
+            schema:
+              result: "dict or None, 查询结果"
+          behavior:
+            - "执行查询并返回单行结果"
+
+        - name: "fetch_all"
+          signature: "async def fetch_all(self, sql: str, params: tuple = ()) -> List[dict]"
+          output:
+            type: "List[dict]"
+            schema:
+              result: "list of dict, 查询结果列表"
+          behavior:
+            - "执行查询并返回所有结果"
+
+        - name: "close"
+          signature: "async def close(self) -> None"
+          behavior:
+            - "关闭数据库连接"
+            - "释放资源"
+
+    - name: "Account"
+      type: "dataclass"
+      methods: []
+
+    - name: "Message"
+      type: "dataclass"
+      methods: []
+
+    - name: "Conversation"
+      type: "dataclass"
+      methods: []
+
+  dependencies: []
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_database.py"
+  categories:
+    - name: "初始化"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "正常初始化数据库"
+          given:
+            - "有效的数据库路径"
+          when: "调用 init"
+          then:
+            - "数据库文件被创建"
+            - "所有表结构正确"
+
+    - name: "CRUD 操作"
+      priority: "P0"
+      cases:
+        - id: "T002"
+          name: "插入和查询数据"
+          given:
+            - "已初始化的数据库"
+          when: "插入数据后查询"
+          then:
+            - "返回正确的数据"
+
+    - name: "并发访问"
+      priority: "P1"
+      cases:
+        - id: "T003"
+          name: "并发写入"
+          given:
+            - "多个并发写入请求"
+          when: "同时执行"
+          then:
+            - "所有写入成功，无数据丢失"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/storage/database.py"
+        - "src/storage/models.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "sql_injection"
+          required: true
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+      security_issues: 0
+    prompt: |
+      ## 审查范围
+      只审查 Database 模块，重点关注：
+      1. SQL 注入防护（参数化查询）
+      2. 连接管理和资源释放
+      3. 迁移脚本的正确性

@@ -1,0 +1,204 @@
+# Blueprint: M011 - BatchSender
+# 批量发送器模块 - 群发消息任务管理
+
+module:
+  id: "M011"
+  name: "BatchSender"
+  description: "批量消息发送器，支持群发任务创建、暂停、恢复、取消，以及模板变量替换"
+  refs:
+    prd: "FEATURE-batch-send.md"
+    architecture: "00-架构总览.md#3.2容器图"
+    api: "internal-api.md#2.5批量发送器"
+
+contract:
+  boundary:
+    owns:
+      - "src/core/batch_sender.py"
+      - "tests/unit/test_batch_sender.py"
+    forbidden:
+      - "src/ui/**"
+      - "src/storage/**"
+
+  exports:
+    - name: "BatchTaskStatus"
+      type: "enum"
+      methods: []
+
+    - name: "TargetStatus"
+      type: "enum"
+      methods: []
+
+    - name: "BatchTarget"
+      type: "dataclass"
+      methods: []
+
+    - name: "BatchStatistics"
+      type: "dataclass"
+      methods: []
+
+    - name: "BatchTask"
+      type: "dataclass"
+      methods: []
+
+    - name: "BatchSender"
+      type: "class"
+      methods:
+        - name: "create_task"
+          signature: "async def create_task(self, content: str, targets: List[dict]) -> BatchTask"
+          input:
+            type: "Parameters"
+            schema:
+              content: "string, 必填, 消息内容（支持模板变量）"
+              targets: "list, 必填, 目标列表 [{conversation_id, account_id, user_nickname}]"
+          output:
+            type: "BatchTask"
+            schema:
+              task_id: "string, UUID"
+              status: "BatchTaskStatus, PENDING"
+              statistics: "BatchStatistics"
+          behavior:
+            - "创建任务记录"
+            - "解析模板变量 {昵称}, {日期} 等"
+            - "初始化目标状态"
+
+        - name: "start_task"
+          signature: "async def start_task(self, task_id: str) -> None"
+          behavior:
+            - "将任务状态改为 RUNNING"
+            - "启动发送循环"
+            - "按顺序发送，遵守频率限制"
+          errors:
+            - code: "TASK_NOT_FOUND"
+              when: "任务不存在"
+            - code: "TASK_ALREADY_RUNNING"
+              when: "任务已在执行"
+
+        - name: "pause_task"
+          signature: "async def pause_task(self, task_id: str) -> None"
+          behavior:
+            - "暂停发送"
+            - "保存当前进度"
+
+        - name: "resume_task"
+          signature: "async def resume_task(self, task_id: str) -> None"
+          behavior:
+            - "从暂停位置继续"
+
+        - name: "cancel_task"
+          signature: "async def cancel_task(self, task_id: str) -> None"
+          behavior:
+            - "取消任务"
+            - "标记剩余目标为 SKIPPED"
+
+        - name: "get_task"
+          signature: "def get_task(self, task_id: str) -> Optional[BatchTask]"
+          output:
+            type: "Optional[BatchTask]"
+            schema:
+              result: "BatchTask or None"
+          behavior:
+            - "获取任务详情和统计"
+
+        - name: "on_progress"
+          signature: "def on_progress(self, callback: Callable[[str, BatchStatistics], None]) -> None"
+          behavior:
+            - "注册进度回调（每条消息发送后触发）"
+
+        - name: "on_complete"
+          signature: "def on_complete(self, callback: Callable[[str, BatchTask], None]) -> None"
+          behavior:
+            - "注册完成回调"
+
+  dependencies:
+    - module: "M010"
+      import: "MessageSender"
+      methods:
+        - "send_text"
+
+test:
+  strategy: "TDD"
+  framework: "pytest"
+  file: "tests/unit/test_batch_sender.py"
+  categories:
+    - name: "任务创建"
+      priority: "P0"
+      cases:
+        - id: "T001"
+          name: "创建批量任务"
+          given:
+            - "消息内容和 10 个目标"
+          when: "调用 create_task"
+          then:
+            - "返回 BatchTask"
+            - "状态为 PENDING"
+            - "statistics.total = 10"
+
+        - id: "T002"
+          name: "模板变量替换"
+          given:
+            - "内容包含 {昵称}"
+            - "目标 user_nickname = '张三'"
+          when: "发送时"
+          then:
+            - "消息中 {昵称} 被替换为 '张三'"
+
+    - name: "任务执行"
+      priority: "P0"
+      cases:
+        - id: "T003"
+          name: "正常执行完成"
+          given:
+            - "3 个目标"
+          when: "start_task 后等待完成"
+          then:
+            - "所有目标发送成功"
+            - "on_complete 回调触发"
+
+        - id: "T004"
+          name: "暂停和恢复"
+          given:
+            - "10 个目标，发送到第 5 个时暂停"
+          when: "调用 pause 然后 resume"
+          then:
+            - "从第 6 个继续发送"
+
+    - name: "错误处理"
+      priority: "P1"
+      cases:
+        - id: "T005"
+          name: "部分失败"
+          given:
+            - "10 个目标，其中 2 个发送失败"
+          when: "任务完成"
+          then:
+            - "statistics.failed = 2"
+            - "失败目标有 error_message"
+
+  coverage:
+    lines: 90
+    branches: 85
+    functions: 100
+
+review:
+  focused:
+    enabled: true
+    trigger: "module_completed"
+    scope:
+      files:
+        - "src/core/batch_sender.py"
+      check:
+        - type: "contract_compliance"
+          required: true
+        - type: "state_management"
+          required: true
+      do_not_check:
+        - type: "other_modules"
+    pass_criteria:
+      contract_violations: 0
+    prompt: |
+      ## 审查范围
+      只审查 BatchSender 模块，重点关注：
+      1. 任务状态机正确性
+      2. 暂停/恢复的断点保存
+      3. 模板变量替换逻辑
+      4. 进度统计准确性
